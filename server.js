@@ -6,7 +6,7 @@ const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 3000;
-const PUB = path.join(__dirname, "public");
+const PUB = __dirname;
 const MAX_SESSIONS = 500;
 const MAX_MEMBERS = 12;
 const GUEST_GRACE_MS = 90 * 1000;      // keep a dropped guest's seat this long
@@ -26,22 +26,26 @@ try { if (process.env.ICE_SERVERS) ICE = JSON.parse(process.env.ICE_SERVERS); } 
 const server = http.createServer((req, res) => {
   let p;
   try { p = decodeURIComponent((req.url || "/").split("?")[0]); } catch { res.writeHead(400).end(); return; }
-  if (p === "/healthz") { res.writeHead(200).end("ok"); return; }
+  if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, { Allow: "GET, HEAD" }).end(); return; }
+  if (p === "/healthz") { res.writeHead(200, { "Cache-Control": "no-store" }).end("ok"); return; }
   if (p === "/ice") {
-    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
     res.end(JSON.stringify(ICE)); return;
   }
   if (p === "/") p = "/index.html";
-  const file = path.normalize(path.join(PUB, p));
-  if (file !== PUB && !file.startsWith(PUB + path.sep)) { res.writeHead(403).end(); return; }
+  const allowed = new Set(["/index.html", "/app.js", "/style.css"]);
+  if (!allowed.has(p)) { res.writeHead(404).end("Not found"); return; }
+  const file = path.join(PUB, p.slice(1));
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404).end("Not found"); return; }
     res.writeHead(200, {
       "Content-Type": MIME[path.extname(file)] || "application/octet-stream",
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      "X-Frame-Options": "DENY",
     });
-    res.end(data);
+    if (req.method === "HEAD") res.end(); else res.end(data);
   });
 });
 
