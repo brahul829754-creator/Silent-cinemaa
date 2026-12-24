@@ -2,6 +2,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const v = $("video");
+v.muted = true; // Host watches silently; the separate audio element streams to guests.
 const AC = window.AudioContext || window.webkitAudioContext;
 
 /* ---------- state ---------- */
@@ -9,7 +10,7 @@ const S = {
   ws: null, me: null, peers: [], intent: null, online: false, backoff: 500, rt: null,
   state: { playing: false, pos: 0 }, ice: [{ urls: "stun:stun.l.google.com:19302" }], wake: null,
   // host
-  hasFile: false, fileUrl: null, aud: null, actx: null, asrc: null, stream: null, pcs: new Map(), lead: 300,
+  hasFile: false, fileUrl: null, aud: null, actx: null, asrc: null, stream: null, pcs: new Map(), pendingIce: new Map(), lead: 300,
   // guest
   gpc: null, gq: [], gctx: null, gsrc: null, gdelay: null, helloSent: false, delay: 0, listening: false,
 };
@@ -137,8 +138,23 @@ async function onRtc(m) {
   const d = m.data || {};
   if (S.me && S.me.host) {
     if (d.hello) { dropPc(m.from); await callGuest(m.from); }
-    else if (d.sdp && d.sdp.type === "answer") { const pc = S.pcs.get(m.from); if (pc) await pc.setRemoteDescription(d.sdp); }
-    else if (d.cand) { const pc = S.pcs.get(m.from); if (pc) try { await pc.addIceCandidate(d.cand); } catch {} }
+    else if (d.sdp && d.sdp.type === "answer") {
+      const pc = S.pcs.get(m.from);
+      if (pc) {
+        await pc.setRemoteDescription(d.sdp);
+        const queued = S.pendingIce.get(m.from) || [];
+        S.pendingIce.delete(m.from);
+        for (const candidate of queued) { try { await pc.addIceCandidate(candidate); } catch {} }
+      }
+    }
+    else if (d.cand) {
+      const pc = S.pcs.get(m.from);
+      if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.cand); } catch {} }
+      else if (pc) {
+        const queued = S.pendingIce.get(m.from) || [];
+        queued.push(d.cand); S.pendingIce.set(m.from, queued);
+      }
+    }
     return;
   }
   if (d.sdp && d.sdp.type === "offer") {
@@ -228,11 +244,12 @@ async function callGuest(id) {
     setTimeout(() => { const g = S.peers.find((x) => x.id === id); if (g && g.online) callGuest(id); }, 1500);
   });
   S.pcs.set(id, pc);
+  S.pendingIce.delete(id);
   S.stream.getAudioTracks().forEach((t) => pc.addTrack(t, S.stream));
   const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
   send({ t: "rtc", to: id, data: { sdp: pc.localDescription } });
 }
-function dropPc(id) { const pc = S.pcs.get(id); if (pc) { pc.onconnectionstatechange = null; pc.close(); S.pcs.delete(id); } }
+function dropPc(id) { const pc = S.pcs.get(id); if (pc) { pc.onconnectionstatechange = null; pc.close(); S.pcs.delete(id); S.pendingIce.delete(id); } }
 
 function pushState() {
   if (!S.me || !S.me.host || !S.hasFile) return;
